@@ -72,6 +72,17 @@ class MainActivity : AppCompatActivity() {
         btnScan.setOnClickListener { scanBus() }
     }
 
+    override fun onDestroy() {
+        super.onDestroy()
+        running = false
+        try {
+            port?.close()
+        } catch (_: Exception) {}
+        try {
+            unregisterReceiver(usbReceiver)
+        } catch (_: Exception) {}
+    }
+
     private fun connectUsb() {
         val manager = getSystemService(Context.USB_SERVICE) as UsbManager
         val drivers = UsbSerialProber.getDefaultProber().findAllDrivers(manager)
@@ -81,8 +92,11 @@ class MainActivity : AppCompatActivity() {
         }
         val driver = drivers[0]
         if (!manager.hasPermission(driver.device)) {
+            val intent = Intent(ACTION_USB_PERMISSION).apply {
+                setPackage(packageName)
+            }
             val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
-            val pi = PendingIntent.getBroadcast(this, 0, Intent(ACTION_USB_PERMISSION), flags)
+            val pi = PendingIntent.getBroadcast(this, 0, intent, flags)
             manager.requestPermission(driver.device, pi)
             return
         }
@@ -107,7 +121,7 @@ class MainActivity : AppCompatActivity() {
             port?.setParameters(8192, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
             port?.dtr = true
             port?.rts = true
-            log("Порт открыт: 8192 бод (FTDI/CH340 OK)")
+            log("Порт открыт: 8192 бод (FTDI OK)")
             startPolling()
         } catch (e: Exception) {
             log("Ошибка открытия порта: ${e.message}")
@@ -120,6 +134,14 @@ class MainActivity : AppCompatActivity() {
             sum += (b.toInt() and 0xFF)
         }
         return ((256 - (sum and 0xFF)) and 0xFF).toByte()
+    }
+
+    private fun checksumKwp(bytes: ByteArray): Byte {
+        var sum = 0
+        for (b in bytes) {
+            sum += (b.toInt() and 0xFF)
+        }
+        return (sum and 0xFF).toByte()
     }
 
     private fun sendRead(req: ByteArray, timeoutMs: Int = 120): ByteArray {
@@ -140,16 +162,17 @@ class MainActivity : AppCompatActivity() {
         if (running) return
         running = true
         Thread {
-            // Стандартный запрос Mode 1 (телеметрия) для ЭБУ Daewoo (ID 0xF4, длина 0x57, Mode 0x01, Message 0x00)
+            // Запрос Mode 1 для ЭБУ Daewoo (ID 0xF4, длина 0x57, Mode 0x01, Message 0x00)
             val payload = byteArrayOf(0xF4.toByte(), 0x57.toByte(), 0x01.toByte(), 0x00.toByte())
             val req = payload + checksum8192(payload)
 
             while (running && port != null) {
                 try {
                     val resp = sendRead(req, 110)
-                    // K-Line даёт эхо отправленного пакета + ответ блока
-                    if (resp.size > req.size + 10) {
-                        val data = resp.copyOfRange(req.size, resp.size)
+                    // Ищем начало ответа ЭБУ: заголовок 0xF4 и байт Mode 0x01
+                    val replyStart = findAldlReply(resp, req.size)
+                    if (replyStart != -1) {
+                        val data = resp.copyOfRange(replyStart, resp.size)
                         parseAldl(data)
                     } else {
                         updateData("Нет ответа от ЭБУ (проверьте зажигание)")
@@ -163,8 +186,18 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    // Отсекаем эхо нашего запроса и ищем реальный заголовок ответа от блока (0xF4, <длина>, 0x01)
+    private fun findAldlReply(resp: ByteArray, minOffset: Int): Int {
+        if (resp.size < minOffset + 10) return -1
+        for (i in minOffset until resp.size - 3) {
+            if ((resp[i].toInt() and 0xFF) == 0xF4 && (resp[i + 2].toInt() and 0xFF) == 0x01) {
+                return i
+            }
+        }
+        return -1
+    }
+
     private fun parseAldl(d: ByteArray) {
-        // Базовый разбор пакета ITMS-6F / IEFI-6 (индексы могут отличаться в зависимости от прошивки)
         if (d.size < 25) return
         val coolantRaw = d[7].toInt() and 0xFF
         val tempC = coolantRaw * 0.75 - 40.0
@@ -193,54 +226,48 @@ class MainActivity : AppCompatActivity() {
                     val r = sendRead(req, 120)
                     if (r.size > req.size) {
                         val ans = r.copyOfRange(req.size, r.size)
-                        log("8192 ID 0x%02X -> ${ans.joinToString(" ") { "%02X".format(it) }}".format(id))
+                        log("8192 ID 0x%02X -> %s".format(id, ans.joinToString(" ") { "%02X".format(it) }))
                     }
                 }
 
-                log("=== Поиск 10400 (KWP2000 Fast Init) ===")
+                log("=== Поиск 10400 бод (KWP2000 Fast Init) ===")
                 port?.setParameters(10400, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
-                for (a in listOf(0x10, 0x18, 0x28, 0x33, 0x58)) {
+                for (target in listOf(0x10, 0x18, 0x28, 0x33, 0x58)) {
                     // Fast Init: 25мс в 0, 25мс в 1
                     port?.setBreak(true)
                     Thread.sleep(25)
                     port?.setBreak(false)
                     Thread.sleep(25)
 
-                    val k = byteArrayOf(
-                        0x81.toByte(),
-                        a.toByte(),
-                        0xF1.toByte(),
-                        0x81.toByte(),
-                        ((0x81 + a + 0xF1 + 0x81) and 0xFF).toByte()
-                    )
-                    val r = sendRead(k, 120)
-                    if (r.size > k.size) {
-                        val ans = r.copyOfRange(k.size, r.size)
-                        log("10400 ADDR 0x%02X -> ${ans.joinToString(" ") { "%02X".format(it) }}".format(a))
+                    val kPayload = byteArrayOf(0x81.toByte(), target.toByte(), 0xF1.toByte(), 0x81.toByte())
+                    val kReq = kPayload + checksumKwp(kPayload)
+                    val r = sendRead(kReq, 150)
+                    if (r.size > kReq.size) {
+                        val ans = r.copyOfRange(kReq.size, r.size)
+                        log("KWP 0x%02X -> %s".format(target, ans.joinToString(" ") { "%02X".format(it) }))
                     }
                 }
 
+                log("=== Сканирование завершено ===")
                 port?.setParameters(8192, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
-                log("=== Готово ===")
+                if (wasRunning) {
+                    startPolling()
+                }
             } catch (e: Exception) {
-                log("Err scan: ${e.message}")
-            } finally {
-                if (wasRunning) startPolling()
+                log("Ошибка сканирования: ${e.message}")
             }
         }.start()
     }
 
-    private fun updateData(t: String) = runOnUiThread { tvData.text = t }
-
-    private fun log(m: String) = runOnUiThread {
-        tvLog.append("$m\n")
-        svLog.post { svLog.fullScroll(ScrollView.FOCUS_DOWN) }
-    }
-
-    override fun onDestroy() {
-        running = false
-        try { port?.close() } catch (e: Exception) {}
-        try { unregisterReceiver(usbReceiver) } catch (e: Exception) {}
-        super.onDestroy()
-    }
+    private fun updateData(text: String) {
+        runOnUiThread {
+            tvData.text = text
+}
+}
+private fun log(msg: String) {
+runOnUiThread {
+tvLog.append("$msg\n")
+svLog.post { svLog.fullScroll(ScrollView.FOCUS_DOWN) }
+}
+}
 }
