@@ -10,6 +10,7 @@ import android.graphics.Typeface
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -17,6 +18,10 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.hoho.android.usbserial.driver.UsbSerialPort
 import com.hoho.android.usbserial.driver.UsbSerialProber
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
@@ -30,9 +35,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvData: TextView
     private lateinit var tvLog: TextView
     private lateinit var svLog: ScrollView
+    private lateinit var btnRec: Button
 
     @Volatile private var running = false
     @Volatile private var currentMode = "NONE"
+    @Volatile private var isRecording = false
+    private var logFile: File? = null
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -48,15 +56,15 @@ class MainActivity : AppCompatActivity() {
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(28, 28, 28, 28)
+            setPadding(24, 24, 24, 24)
             setBackgroundColor(Color.parseColor("#121212"))
         }
 
         tvStatus = TextView(this).apply {
             text = "Статус: Не подключено"
-            textSize = 16f
+            textSize = 15f
             setTextColor(Color.parseColor("#FFB74D"))
-            setPadding(0, 0, 0, 12)
+            setPadding(0, 0, 0, 10)
         }
         root.addView(tvStatus)
 
@@ -85,18 +93,26 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
+        btnRec = Button(this).apply {
+            text = "6. ЗАПИСЬ ЛОГА: ВЫКЛ"
+            setBackgroundColor(Color.parseColor("#37474F"))
+            setTextColor(Color.WHITE)
+            setOnClickListener { toggleRecording() }
+        }
+        root.addView(btnRec)
+
         tvData = TextView(this).apply {
             text = "Нажмите 1, затем выберите блок..."
-            textSize = 16f
+            textSize = 15f
             typeface = Typeface.MONOSPACE
             setTextColor(Color.parseColor("#81C784"))
-            setPadding(0, 20, 0, 20)
+            setPadding(0, 16, 0, 16)
         }
         root.addView(tvData)
 
         svLog = ScrollView(this)
         tvLog = TextView(this).apply {
-            text = "Лог HEX:\n"
+            text = "Лог событий:\n"
             textSize = 12f
             typeface = Typeface.MONOSPACE
             setTextColor(Color.parseColor("#B0BEC5"))
@@ -114,6 +130,35 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun toggleRecording() {
+        isRecording = !isRecording
+        if (isRecording) {
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val fileName = "Nubira_HEX_$stamp.txt"
+            logFile = try {
+                val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                if (!dir.exists()) dir.mkdirs()
+                File(dir, fileName)
+            } catch (e: Exception) {
+                File(getExternalFilesDir(null), fileName)
+            }
+            btnRec.text = "6. ЗАПИСЬ ЛОГА: ВКЛ (ИДЁТ ЗАПИСЬ)"
+            btnRec.setBackgroundColor(Color.parseColor("#B71C1C"))
+            log("Запись в: ${logFile?.absolutePath}")
+        } else {
+            btnRec.text = "6. ЗАПИСЬ ЛОГА: ВЫКЛ"
+            btnRec.setBackgroundColor(Color.parseColor("#37474F"))
+            log("Файл сохранён: ${logFile?.name}")
+        }
+    }
+
+    private fun writeHexToFile(tag: String, hex: String) {
+        if (!isRecording) return
+        try {
+            val ts = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
+            logFile?.appendText("$ts [$tag] $hex\n")
+        } catch (_: Exception) {}
+    }
     private fun connectUsb() {
         val mgr = getSystemService(Context.USB_SERVICE) as UsbManager
         val drivers = UsbSerialProber.getDefaultProber().findAllDrivers(mgr)
@@ -144,12 +189,17 @@ class MainActivity : AppCompatActivity() {
             tvStatus.text = "Ошибка порта: ${e.message}"
         }
     }
-    private fun buildAldlReq(id: Int): ByteArray {
-        val len = 0x57
-        val mode = 0x01
-        val param = 0x00
-        val chk = (0x100 - ((id + len + mode + param) and 0xFF)) and 0xFF
-        return byteArrayOf(id.toByte(), len.toByte(), mode.toByte(), param.toByte(), chk.toByte())
+
+    private fun buildAldlCmd(id: Int, mode: Int, param: Int? = null): ByteArray {
+        return if (param == null) {
+            val len = 0x56
+            val chk = (0x100 - ((id + len + mode) and 0xFF)) and 0xFF
+            byteArrayOf(id.toByte(), len.toByte(), mode.toByte(), chk.toByte())
+        } else {
+            val len = 0x57
+            val chk = (0x100 - ((id + len + mode + param) and 0xFF)) and 0xFF
+            byteArrayOf(id.toByte(), len.toByte(), mode.toByte(), param.toByte(), chk.toByte())
+        }
     }
 
     private fun sendRead(req: ByteArray, waitMs: Long = 110): ByteArray {
@@ -176,52 +226,61 @@ class MainActivity : AppCompatActivity() {
         return null
     }
 
+    private fun silenceBusForSubModules() {
+        // Mode 8: просим ЭБУ мотора (0xF4) и АКПП (0xFA) замолчать в эфире на время диагностики
+        sendRead(buildAldlCmd(0xF4, 0x08), 60)
+        Thread.sleep(40)
+        sendRead(buildAldlCmd(0xFA, 0x08), 60)
+        Thread.sleep(40)
+    }
+
     private fun startPolling(mode: String) {
         if (port == null) {
             connectUsb()
             return
         }
         running = false
-        Thread.sleep(180)
+        Thread.sleep(200)
         currentMode = mode
         running = true
 
         thread {
+            if (mode == "AT" || mode == "ABS") {
+                silenceBusForSubModules()
+            }
+
             while (running && port != null) {
                 try {
                     when (currentMode) {
                         "ENGINE" -> {
-                            val raw = sendRead(buildAldlReq(0xF4), 110)
+                            val raw = sendRead(buildAldlCmd(0xF4, 0x01, 0x00), 115)
                             val d = findPacket(raw, 0xF4, 45)
                             if (d != null) {
                                 fun b(idx: Int) = d.get(idx).toInt() and 0xFF
+                                val hex = d.joinToString(" ") { "%02X".format(it) }
+                                writeHexToFile("0xF4_ENG", hex)
+
                                 val errCount = (if (b(5) != 0) 1 else 0) + (if (b(6) != 0) 1 else 0) + (if (b(7) != 0) 1 else 0)
-                                val rpm = b(10) * 25
+                                val rpm = ((b(8) shl 8) or b(9)) / 4
                                 val cool = b(11) * 0.75 - 40.0
-                                val tpsV = b(14) * 5.0 / 255.0
-                                val tpsPct = (b(15) * 100) / 255
+                                val iat = b(12) * 0.75 - 40.0
+                                val mapKpa = b(13) * 0.369 + 10.0
+                                val volt = b(14) / 10.0
+                                val tpsV = b(15) * 5.0 / 255.0
                                 val o2Mv = (b(16) * 4.42).toInt()
-                                val speed = b(17)
+                                val speed = b(18)
                                 val iacNow = b(20)
-                                val rpmDes = (b(21) * 12.5).toInt()
-                                val mapKpa = b(25) * 0.369 + 10.0
-                                val volt = b(39) / 10.0
                                 val blm = b(41)
-                                val injMs = ((b(48) shl 8) or b(49)) / 65.535
 
                                 updateData(
                                     "=== ДВИГАТЕЛЬ X20SED (0xF4) ===\n" +
-                                    "ОЖ (Coolant):   %.1f °C\n".format(cool) +
-                                    "Обороты:        $rpm (жел. $rpmDes)\n" +
-                                    "ДАД (MAP):      %.1f кПа\n".format(mapKpa) +
-                                    "ДПДЗ (TPS):     %.2f В ($tpsPct%%)\n".format(tpsV) +
-                                    "Лямбда-зонд:    $o2Mv мВ\n" +
-                                    "Впрыск:         %.2f мс\n".format(injMs) +
-                                    "РХХ (шаги):     $iacNow\n" +
-                                    "Коррекция BLM:  $blm (128 = норма)\n" +
-                                    "Бортсеть:       %.1f В\n".format(volt) +
-                                    "Скорость:       $speed км/ч\n" +
-                                    "Ошибки ЭБУ:     $errCount (${"%02X %02X %02X".format(b(5), b(6), b(7))})"
+                                    "ОЖ (Coolant):   %.1f °C | Воздух: %.1f °C\n".format(cool, iat) +
+                                    "Обороты:        $rpm об/мин\n" +
+                                    "ДАД (MAP):      %.1f кПа | ДПДЗ: %.2f В\n".format(mapKpa, tpsV) +
+                                    "Лямбда-зонд:    $o2Mv мВ | РХХ: $iacNow\n" +
+                                    "Бортсеть:       %.1f В | Скорость: $speed км/ч\n".format(volt) +
+                                    "Коррекция BLM:  $blm | Ошибки: $errCount\n" +
+                                    "HEX: $hex"
                                 )
                             } else {
                                 updateData("Двигатель (0xF4): ожидание ответа...")
@@ -229,10 +288,18 @@ class MainActivity : AppCompatActivity() {
                         }
 
                         "AT" -> {
-                            val raw = sendRead(buildAldlReq(0xFA), 110)
-                            val d = findPacket(raw, 0xFA, 20)
+                            var d: ByteArray? = null
+                            for (attempt in 1..3) {
+                                val raw = sendRead(buildAldlCmd(0xFA, 0x01, 0x00), 120)
+                                d = findPacket(raw, 0xFA, 20)
+                                if (d != null) break
+                                silenceBusForSubModules()
+                            }
                             if (d != null) {
                                 fun b(idx: Int) = d.get(idx).toInt() and 0xFF
+                                val hex = d.joinToString(" ") { "%02X".format(it) }
+                                writeHexToFile("0xFA_AT", hex)
+
                                 val errByte = b(3)
                                 val voltAt = b(4) / 10.0
                                 val atfTempC = b(5) * 0.75 - 40.0
@@ -240,28 +307,29 @@ class MainActivity : AppCompatActivity() {
                                 val epcDuty = (b(7) * 100) / 255
                                 val rangeCode = b(9)
                                 val turbRpm = b(11) * 8
-                                val hex = d.joinToString(" ") { "%02X".format(it) }
 
                                 updateData(
                                     "=== АКПП 4T40E (0xFA) ===\n" +
                                     "Темп. масла ATF: %.1f °C (альт. $atfTempAlt °C)\n".format(atfTempC) +
                                     "Обороты турбины: ~$turbRpm об/мин\n" +
                                     "Питание АКПП:    %.1f В\n".format(voltAt) +
-                                    "Код селектора:   0x%02X\n".format(rangeCode) +
-                                    "Давление EPC:    $epcDuty%%\n" +
+                                    "Код селектора:   0x%02X | EPC: $epcDuty%%\n".format(rangeCode) +
                                     "Ошибки АКПП:     0x%02X (00 = чисто)\n".format(errByte) +
                                     "HEX: $hex"
                                 )
                             } else {
-                                updateData("АКПП (0xFA): нет ответа...")
+                                updateData("АКПП (0xFA): нет ответа (повтор...) ")
                             }
                         }
 
                         "ABS" -> {
-                            val raw = sendRead(buildAldlReq(0xF9), 110)
+                            val raw = sendRead(buildAldlCmd(0xF9, 0x01, 0x00), 115)
                             val d = findPacket(raw, 0xF9, 20)
                             if (d != null) {
                                 fun b(idx: Int) = d.get(idx).toInt() and 0xFF
+                                val hex = d.joinToString(" ") { "%02X".format(it) }
+                                writeHexToFile("0xF9_ABS", hex)
+
                                 val err1 = b(3)
                                 val err2 = b(4)
                                 val err3 = b(5)
@@ -270,7 +338,6 @@ class MainActivity : AppCompatActivity() {
                                 val wRL = b(8)
                                 val wRR = b(9)
                                 val voltAbs = b(28) / 16.0
-                                val hex = d.joinToString(" ") { "%02X".format(it) }
 
                                 updateData(
                                     "=== БЛОК АБС (0xF9) ===\n" +
@@ -284,7 +351,7 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
-                    Thread.sleep(150)
+                    Thread.sleep(160)
                 } catch (e: Exception) {
                     log("Err: ${e.message}")
                     Thread.sleep(400)
@@ -311,3 +378,4 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 }
+
