@@ -81,7 +81,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { startPolling("AT") }
         })
         root.addView(Button(this).apply {
-            text = "4. АБС (0xF9) - Ошибки и колёса"
+            text = "4. АБС (0xF9) - Колёса на ходу"
             setOnClickListener { startPolling("ABS") }
         })
         root.addView(Button(this).apply {
@@ -159,6 +159,7 @@ class MainActivity : AppCompatActivity() {
             logFile?.appendText("$ts [$tag] $hex\n")
         } catch (_: Exception) {}
     }
+
     private fun connectUsb() {
         val mgr = getSystemService(Context.USB_SERVICE) as UsbManager
         val drivers = UsbSerialProber.getDefaultProber().findAllDrivers(mgr)
@@ -189,7 +190,6 @@ class MainActivity : AppCompatActivity() {
             tvStatus.text = "Ошибка порта: ${e.message}"
         }
     }
-
     private fun buildAldlCmd(id: Int, mode: Int, param: Int? = null): ByteArray {
         return if (param == null) {
             val len = 0x56
@@ -227,11 +227,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun silenceBusForSubModules() {
-        // Mode 8: просим ЭБУ мотора (0xF4) и АКПП (0xFA) замолчать в эфире на время диагностики
-        sendRead(buildAldlCmd(0xF4, 0x08), 60)
-        Thread.sleep(40)
-        sendRead(buildAldlCmd(0xFA, 0x08), 60)
-        Thread.sleep(40)
+        sendRead(buildAldlCmd(0xF4, 0x08), 55)
+        Thread.sleep(35)
+        sendRead(buildAldlCmd(0xFA, 0x08), 55)
+        Thread.sleep(35)
     }
 
     private fun startPolling(mode: String) {
@@ -261,16 +260,17 @@ class MainActivity : AppCompatActivity() {
                                 writeHexToFile("0xF4_ENG", hex)
 
                                 val errCount = (if (b(5) != 0) 1 else 0) + (if (b(6) != 0) 1 else 0) + (if (b(7) != 0) 1 else 0)
-                                val rpm = ((b(8) shl 8) or b(9)) / 4
                                 val cool = b(11) * 0.75 - 40.0
                                 val iat = b(12) * 0.75 - 40.0
                                 val mapKpa = b(13) * 0.369 + 10.0
-                                val volt = b(14) / 10.0
-                                val tpsV = b(15) * 5.0 / 255.0
-                                val o2Mv = (b(16) * 4.42).toInt()
+                                val rpm = b(14) * 25
+                                val volt = b(15) / 10.0
+                                val tpsV = b(16) * 5.0 / 255.0
+                                val o2Mv = (b(17) * 4.42).toInt()
                                 val speed = b(18)
-                                val iacNow = b(20)
-                                val blm = b(41)
+                                val iacNow = b(23)
+                                val injMs = ((b(29) shl 8) or b(30)) / 65.535
+                                val blm = b(31)
 
                                 updateData(
                                     "=== ДВИГАТЕЛЬ X20SED (0xF4) ===\n" +
@@ -278,9 +278,9 @@ class MainActivity : AppCompatActivity() {
                                     "Обороты:        $rpm об/мин\n" +
                                     "ДАД (MAP):      %.1f кПа | ДПДЗ: %.2f В\n".format(mapKpa, tpsV) +
                                     "Лямбда-зонд:    $o2Mv мВ | РХХ: $iacNow\n" +
+                                    "Впрыск:         %.2f мс | BLM: $blm\n".format(injMs) +
                                     "Бортсеть:       %.1f В | Скорость: $speed км/ч\n".format(volt) +
-                                    "Коррекция BLM:  $blm | Ошибки: $errCount\n" +
-                                    "HEX: $hex"
+                                    "Ошибки ЭБУ:     $errCount (${"%02X %02X %02X".format(b(5), b(6), b(7))})"
                                 )
                             } else {
                                 updateData("Двигатель (0xF4): ожидание ответа...")
@@ -300,31 +300,35 @@ class MainActivity : AppCompatActivity() {
                                 val hex = d.joinToString(" ") { "%02X".format(it) }
                                 writeHexToFile("0xFA_AT", hex)
 
-                                val errByte = b(3)
-                                val voltAt = b(4) / 10.0
-                                val atfTempC = b(5) * 0.75 - 40.0
-                                val atfTempAlt = b(6) - 40
-                                val epcDuty = (b(7) * 100) / 255
-                                val rangeCode = b(9)
-                                val turbRpm = b(11) * 8
+                                val errByte = b(3) or b(4)
+                                val voltAt = b(5) / 10.0
+                                val atfTempC = b(6) * 0.75 - 40.0
+                                val selByte = b(8)
+                                val gearStr = when (selByte) {
+                                    0x44 -> "P / N"
+                                    0x04 -> "R"
+                                    0x55 -> "D"
+                                    else -> "2 / 1 (0x%02X)".format(selByte)
+                                }
+                                val turbRpm = (b(15) shl 8) or b(16)
 
                                 updateData(
                                     "=== АКПП 4T40E (0xFA) ===\n" +
-                                    "Темп. масла ATF: %.1f °C (альт. $atfTempAlt °C)\n".format(atfTempC) +
-                                    "Обороты турбины: ~$turbRpm об/мин\n" +
+                                    "Темп. масла ATF: %.1f °C\n".format(atfTempC) +
+                                    "Селектор:        $gearStr\n" +
+                                    "Обороты турбины: $turbRpm об/мин\n" +
                                     "Питание АКПП:    %.1f В\n".format(voltAt) +
-                                    "Код селектора:   0x%02X | EPC: $epcDuty%%\n".format(rangeCode) +
                                     "Ошибки АКПП:     0x%02X (00 = чисто)\n".format(errByte) +
                                     "HEX: $hex"
                                 )
                             } else {
-                                updateData("АКПП (0xFA): нет ответа (повтор...) ")
+                                updateData("АКПП (0xFA): повтор подключения...")
                             }
                         }
 
                         "ABS" -> {
                             val raw = sendRead(buildAldlCmd(0xF9, 0x01, 0x00), 115)
-                            val d = findPacket(raw, 0xF9, 20)
+                            val d = findPacket(raw, 0xF9, 25)
                             if (d != null) {
                                 fun b(idx: Int) = d.get(idx).toInt() and 0xFF
                                 val hex = d.joinToString(" ") { "%02X".format(it) }
@@ -333,17 +337,17 @@ class MainActivity : AppCompatActivity() {
                                 val err1 = b(3)
                                 val err2 = b(4)
                                 val err3 = b(5)
-                                val wFL = b(6)
-                                val wFR = b(7)
-                                val wRL = b(8)
-                                val wRR = b(9)
-                                val voltAbs = b(28) / 16.0
+                                // Проверяем обе возможные группы байтов скорости колёс в Kelsey-Hayes ABS
+                                val s1 = "${b(10)} | ${b(11)} | ${b(12)} | ${b(13)}"
+                                val s2 = "${b(14)} | ${b(15)} | ${b(16)} | ${b(17)}"
+                                val voltAbs = b(28) / 10.0
 
                                 updateData(
                                     "=== БЛОК АБС (0xF9) ===\n" +
-                                    "Ошибки АБС:   %02X %02X %02X (00 = чисто)\n".format(err1, err2, err3) +
-                                    "Колёса (км/ч): ПЛ:$wFL | ПП:$wFR | ЗЛ:$wRL | ЗП:$wRR\n" +
-                                    "Питание АБС:  %.1f В\n".format(voltAbs) +
+                                    "Ошибки АБС: %02X %02X %02X (00 = чисто)\n".format(err1, err2, err3) +
+                                    "Колёса (группа 1): $s1\n" +
+                                    "Колёса (группа 2): $s2\n" +
+                                    "Питание АБС: %.1f В\n".format(voltAbs) +
                                     "HEX: $hex"
                                 )
                             } else {
