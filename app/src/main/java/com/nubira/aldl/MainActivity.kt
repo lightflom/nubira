@@ -7,11 +7,15 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.view.Gravity
+import android.view.ViewGroup
 import android.widget.Button
+import android.widget.GridLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -32,9 +36,9 @@ class MainActivity : AppCompatActivity() {
 
     private var port: UsbSerialPort? = null
     private lateinit var tvStatus: TextView
-    private lateinit var tvData: TextView
+    private lateinit var tvHeaderTitle: TextView
+    private lateinit var cardsGrid: GridLayout
     private lateinit var tvLog: TextView
-    private lateinit var svLog: ScrollView
     private lateinit var btnRec: Button
 
     @Volatile private var running = false
@@ -53,74 +57,115 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        supportActionBar?.hide()
 
-        val root = LinearLayout(this).apply {
+        val mainBg = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(24, 24, 24, 24)
-            setBackgroundColor(Color.parseColor("#121212"))
+            setBackgroundColor(Color.parseColor("#0D1117"))
+            setPadding(24, 36, 24, 24)
         }
 
+        // Верхняя плашка статуса
+        val topCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = makeCardBg("#161B22", "#30363D")
+            setPadding(28, 22, 28, 22)
+        }
+        val titleApp = TextView(this).apply {
+            text = "DAEWOO NUBIRA X20SED"
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#58A6FF"))
+        }
         tvStatus = TextView(this).apply {
-            text = "Статус: Не подключено"
-            textSize = 15f
-            setTextColor(Color.parseColor("#FFB74D"))
-            setPadding(0, 0, 0, 10)
+            text = "● Адаптер FTDI не подключен"
+            textSize = 14f
+            setTextColor(Color.parseColor("#F85149"))
+            setPadding(0, 6, 0, 0)
         }
-        root.addView(tvStatus)
+        topCard.addView(titleApp)
+        topCard.addView(tvStatus)
+        mainBg.addView(topCard)
 
-        root.addView(Button(this).apply {
-            text = "1. Подключить FTDI (8192)"
-            setOnClickListener { connectUsb() }
-        })
-        root.addView(Button(this).apply {
-            text = "2. Двигатель X20SED (0xF4)"
-            setOnClickListener { startPolling("ENGINE") }
-        })
-        root.addView(Button(this).apply {
-            text = "3. АКПП 4T40E (0xFA) - Темп. ATF"
-            setOnClickListener { startPolling("AT") }
-        })
-        root.addView(Button(this).apply {
-            text = "4. АБС (0xF9) - Скорость 4 колёс"
-            setOnClickListener { startPolling("ABS") }
-        })
-        root.addView(Button(this).apply {
-            text = "5. СТОП опрос"
-            setOnClickListener {
-                running = false
-                currentMode = "NONE"
-                log("Опрос остановлен")
+        // Панель кнопок управления
+        val btnGrid = GridLayout(this).apply {
+            columnCount = 2
+            setPadding(0, 18, 0, 12)
+        }
+
+        fun addStyledBtn(label: String, bgHex: String, onClick: () -> Unit): Button {
+            val btn = Button(this).apply {
+                text = label
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setTextColor(Color.WHITE)
+                background = makeCardBg(bgHex, "#484F58")
+                setPadding(16, 24, 16, 24)
+                setOnClickListener { onClick() }
             }
-        })
-
-        btnRec = Button(this).apply {
-            text = "6. ЗАПИСЬ ЛОГА: ВЫКЛ"
-            setBackgroundColor(Color.parseColor("#37474F"))
-            setTextColor(Color.WHITE)
-            setOnClickListener { toggleRecording() }
+            val lp = GridLayout.LayoutParams().apply {
+                width = 0
+                height = ViewGroup.LayoutParams.WRAP_CONTENT
+                columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                setMargins(8, 8, 8, 8)
+            }
+            btnGrid.addView(btn, lp)
+            return btn
         }
-        root.addView(btnRec)
 
-        tvData = TextView(this).apply {
-            text = "Нажмите 1, затем выберите блок..."
+        addStyledBtn("🔌 ПОДКЛЮЧИТЬ", "#1F6FEB") { connectUsb() }
+        addStyledBtn("🚗 ДВИГАТЕЛЬ", "#238636") { startPolling("ENGINE") }
+        addStyledBtn("⚙️ АКПП 4T40E", "#8957E5") { startPolling("AT") }
+        addStyledBtn("🛞 БЛОК АБС", "#D29922") { startPolling("ABS") }
+        addStyledBtn("⏹ СТОП ОПРОС", "#30363D") {
+            running = false
+            currentMode = "NONE"
+            tvHeaderTitle.text = "Опрос остановлен"
+            log("Опрос остановлен")
+        }
+        btnRec = addStyledBtn("⏺ ЛОГ: ВЫКЛ", "#21262D") { toggleRecording() }
+
+        mainBg.addView(btnGrid)
+
+        // Заголовок активного раздела
+        tvHeaderTitle = TextView(this).apply {
+            text = "Нажмите «ПОДКЛЮЧИТЬ» и выберите блок"
             textSize = 15f
-            typeface = Typeface.MONOSPACE
-            setTextColor(Color.parseColor("#81C784"))
-            setPadding(0, 16, 0, 16)
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#C9D1D9"))
+            setPadding(8, 12, 8, 12)
         }
-        root.addView(tvData)
+        mainBg.addView(tvHeaderTitle)
 
-        svLog = ScrollView(this)
+        // Прокручиваемая область с карточками датчиков
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+        val scrollContent = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        cardsGrid = GridLayout(this).apply {
+            columnCount = 2
+        }
+        scrollContent.addView(cardsGrid)
+
         tvLog = TextView(this).apply {
-            text = "Лог событий:\n"
-            textSize = 12f
+            text = "Журнал событий:\n"
+            textSize = 11f
             typeface = Typeface.MONOSPACE
-            setTextColor(Color.parseColor("#B0BEC5"))
+            setTextColor(Color.parseColor("#8B949E"))
+            setPadding(12, 24, 12, 12)
         }
-        svLog.addView(tvLog)
-        root.addView(svLog)
+        scrollContent.addView(tvLog)
+        scroll.addView(scrollContent)
+        mainBg.addView(scroll)
 
-        setContentView(root)
+        setContentView(mainBg)
 
         val filter = IntentFilter(ACTION_USB_PERMISSION)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -130,6 +175,48 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun makeCardBg(fillHex: String, strokeHex: String): GradientDrawable {
+        return GradientDrawable().apply {
+            setColor(Color.parseColor(fillHex))
+            setStroke(2, Color.parseColor(strokeHex))
+            cornerRadius = 22f
+        }
+    }
+
+    private fun renderCards(items: List<Triple<String, String, String>>) {
+        runOnUiThread {
+            cardsGrid.removeAllViews()
+            for ((title, value, accentHex) in items) {
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = makeCardBg("#161B22", "#30363D")
+                    setPadding(22, 18, 22, 18)
+                }
+                val tvT = TextView(this).apply {
+                    text = title
+                    textSize = 12f
+                    setTextColor(Color.parseColor("#8B949E"))
+                }
+                val tvV = TextView(this).apply {
+                    text = value
+                    textSize = 18f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(Color.parseColor(accentHex))
+                    setPadding(0, 6, 0, 0)
+                }
+                card.addView(tvT)
+                card.addView(tvV)
+
+                val lp = GridLayout.LayoutParams().apply {
+                    width = 0
+                    height = ViewGroup.LayoutParams.WRAP_CONTENT
+                    columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                    setMargins(8, 8, 8, 8)
+                }
+                cardsGrid.addView(card, lp)
+            }
+        }
+    }
     private fun toggleRecording() {
         isRecording = !isRecording
         if (isRecording) {
@@ -142,13 +229,13 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 File(getExternalFilesDir(null), fileName)
             }
-            btnRec.text = "6. ЗАПИСЬ ЛОГА: ВКЛ (ИДЁТ ЗАПИСЬ)"
-            btnRec.setBackgroundColor(Color.parseColor("#B71C1C"))
-            log("Запись в: ${logFile?.absolutePath}")
+            btnRec.text = "⏹ ЗАПИСЬ ИДЁТ"
+            btnRec.background = makeCardBg("#DA3633", "#F85149")
+            log("Лог пишется в Download/${logFile?.name}")
         } else {
-            btnRec.text = "6. ЗАПИСЬ ЛОГА: ВЫКЛ"
-            btnRec.setBackgroundColor(Color.parseColor("#37474F"))
-            log("Файл сохранён: ${logFile?.name}")
+            btnRec.text = "⏺ ЛОГ: ВЫКЛ"
+            btnRec.background = makeCardBg("#21262D", "#484F58")
+            log("Лог сохранён")
         }
     }
 
@@ -164,7 +251,8 @@ class MainActivity : AppCompatActivity() {
         val mgr = getSystemService(Context.USB_SERVICE) as UsbManager
         val drivers = UsbSerialProber.getDefaultProber().findAllDrivers(mgr)
         if (drivers.isEmpty()) {
-            tvStatus.text = "Статус: FTDI не найден!"
+            tvStatus.text = "● Адаптер FTDI не найден!"
+            tvStatus.setTextColor(Color.parseColor("#F85149"))
             return
         }
         val drv = drivers.get(0)
@@ -184,12 +272,14 @@ class MainActivity : AppCompatActivity() {
             port?.setParameters(8192, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
             port?.dtr = true
             port?.rts = true
-            tvStatus.text = "Статус: FTDI подключен (8192 8N1)"
-            log("Порт открыт успешно")
+            tvStatus.text = "● FTDI подключен (8192 8N1)"
+            tvStatus.setTextColor(Color.parseColor("#3FB950"))
+            log("Связь с адаптером установлена")
         } catch (e: Exception) {
-            tvStatus.text = "Ошибка порта: ${e.message}"
+            tvStatus.text = "● Ошибка: ${e.message}"
         }
     }
+
     private fun buildAldlCmd(id: Int, mode: Int, param: Int? = null): ByteArray {
         return if (param == null) {
             val len = 0x56
@@ -202,102 +292,118 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun sendRead(req: ByteArray, waitMs: Long = 115): ByteArray {
+    private fun sendRead(req: ByteArray, waitMs: Long = 120): ByteArray {
         val p = port ?: return ByteArray(0)
         return try {
             p.purgeHwBuffers(true, true)
             p.write(req, 100)
             Thread.sleep(waitMs)
-            val buf = ByteArray(256)
-            val n = p.read(buf, 120)
+            val buf = ByteArray(512)
+            val n = p.read(buf, 140)
             if (n > req.size) buf.copyOfRange(req.size, n) else ByteArray(0)
         } catch (e: Exception) {
             ByteArray(0)
         }
     }
 
-    // Жёсткая проверка заголовка: ID блока + точный байт длины ответа (0x92 / 0x73 / 0x72) + Mode 0x01
-    private fun findStrictPacket(raw: ByteArray, expectedId: Int, expectedLenByte: Int, minSize: Int): ByteArray? {
+    private fun findPacketFlexible(raw: ByteArray, expectedId: Int, minSize: Int): ByteArray? {
         if (raw.size < minSize) return null
         for (i in 0..(raw.size - minSize)) {
             val b0 = raw.get(i).toInt() and 0xFF
-            val b1 = raw.get(i + 1).toInt() and 0xFF
             val b2 = raw.get(i + 2).toInt() and 0xFF
-            if (b0 == expectedId && b1 == expectedLenByte && b2 == 0x01) {
+            if (b0 == expectedId && b2 == 0x01) {
                 return raw.copyOfRange(i, raw.size)
             }
         }
         return null
     }
 
-    private fun silenceBusForSubModules() {
-        sendRead(buildAldlCmd(0xF4, 0x08), 55)
-        Thread.sleep(35)
-        sendRead(buildAldlCmd(0xFA, 0x08), 55)
-        Thread.sleep(35)
+    private fun silenceEngineForAT() {
+        sendRead(buildAldlCmd(0xF4, 0x08), 50)
+        Thread.sleep(25)
     }
-
     private fun startPolling(mode: String) {
         if (port == null) {
             connectUsb()
             return
         }
         running = false
-        Thread.sleep(200)
+        Thread.sleep(180)
         currentMode = mode
         running = true
 
-        thread {
-            if (mode == "AT" || mode == "ABS") {
-                silenceBusForSubModules()
+        runOnUiThread {
+            tvHeaderTitle.text = when (mode) {
+                "ENGINE" -> "ДВИГАТЕЛЬ X20SED (ПОЛНАЯ ТЕЛЕМЕТРИЯ)"
+                "AT" -> "АКПП 4T40E (ДИАГНОСТИКА В РЕАЛЬНОМ ВРЕМЕНИ)"
+                "ABS" -> "БЛОК АБС (ДАТЧИКИ КОЛЁС И ОШИБКИ)"
+                else -> ""
             }
+        }
 
+        thread {
+            var silenceCounter = 0
             while (running && port != null) {
                 try {
                     when (currentMode) {
                         "ENGINE" -> {
                             val raw = sendRead(buildAldlCmd(0xF4, 0x01, 0x00), 115)
-                            val d = findStrictPacket(raw, 0xF4, 0x92, 50)
-                            if (d != null) {
+                            val d = findPacketFlexible(raw, 0xF4, 52)
+                            if (d != null && (d.get(1).toInt() and 0xFF) == 0x92) {
                                 fun b(idx: Int) = d.get(idx).toInt() and 0xFF
                                 val hex = d.joinToString(" ") { "%02X".format(it) }
                                 writeHexToFile("0xF4_ENG", hex)
 
-                                val errCount = (if (b(5) != 0) 1 else 0) + (if (b(6) != 0) 1 else 0) + (if (b(7) != 0) 1 else 0)
+                                val err1 = b(5); val err2 = b(6); val err3 = b(7)
+                                val errStr = if ((err1 or err2 or err3) == 0) "НЕТ (00)" else "%02X %02X %02X".format(err1, err2, err3)
                                 val cool = b(11) * 0.75 - 40.0
                                 val iat = b(12) * 0.75 - 40.0
                                 val mapKpa = b(13) * 0.369 + 10.0
                                 val rpm = b(14) * 25
                                 val volt = b(15) / 10.0
                                 val tpsV = b(16) * 5.0 / 255.0
+                                val tpsPct = (b(16) * 100) / 255
                                 val o2Mv = (b(17) * 4.42).toInt()
                                 val speed = b(18)
                                 val iacNow = b(23)
+                                val rpmDes = (b(24) * 12.5).toInt()
                                 val injMs = ((b(29) shl 8) or b(30)) / 65.535
                                 val blm = b(31)
+                                val intVal = b(33)
+                                val sparkAdv = (b(36) * 0.3515) - 20.0
+                                val flags = b(45)
+                                val clLoop = if ((flags and 0x80) != 0) "ЗАМКНУТА" else "РАЗОМКНУТА"
+                                val fan1 = if ((b(47) and 0x01) != 0) "ВКЛ" else "ВЫКЛ"
 
-                                updateData(
-                                    "=== ДВИГАТЕЛЬ X20SED (0xF4) ===\n" +
-                                    "ОЖ (Coolant):   %.1f °C | Воздух: %.1f °C\n".format(cool, iat) +
-                                    "Обороты:        $rpm об/мин\n" +
-                                    "ДАД (MAP):      %.1f кПа | ДПДЗ: %.2f В\n".format(mapKpa, tpsV) +
-                                    "Лямбда-зонд:    $o2Mv мВ | РХХ: $iacNow\n" +
-                                    "Впрыск:         %.2f мс | BLM: $blm\n".format(injMs) +
-                                    "Бортсеть:       %.1f В | Скорость: $speed км/ч\n".format(volt) +
-                                    "Ошибки ЭБУ:     $errCount (${"%02X %02X %02X".format(b(5), b(6), b(7))})"
-                                )
+                                val coolColor = if (cool > 98.0) "#F85149" else if (cool < 75.0) "#58A6FF" else "#3FB950"
+
+                                renderCards(listOf(
+                                    Triple("Температура ОЖ", "%.1f °C".format(cool), coolColor),
+                                    Triple("Обороты (ХХ $rpmDes)", "$rpm об/м", "#58A6FF"),
+                                    Triple("Темп. воздуха (IAT)", "%.1f °C".format(iat), "#C9D1D9"),
+                                    Triple("Давление ДАД (MAP)", "%.1f кПа".format(mapKpa), "#D2A8FF"),
+                                    Triple("Дроссель (TPS)", "%.2f В ($tpsPct%%)".format(tpsV), "#79C0FF"),
+                                    Triple("Лямбда-зонд (O2)", "$o2Mv мВ", "#FFA657"),
+                                    Triple("Время впрыска", "%.2f мс".format(injMs), "#7EE787"),
+                                    Triple("Шаги РХХ (IAC)", "$iacNow шаг.", "#C9D1D9"),
+                                    Triple("УОЗ (Зажигание)", "%.1f °".format(sparkAdv), "#D2A8FF"),
+                                    Triple("Коррекция BLM / Int", "$blm / $intVal", "#79C0FF"),
+                                    Triple("Петля обратной связи", clLoop, "#3FB950"),
+                                    Triple("Бортсеть АКБ", "%.1f В".format(volt), if (volt < 13.2) "#F85149" else "#3FB950"),
+                                    Triple("Скорость авто", "$speed км/ч", "#58A6FF"),
+                                    Triple("Вентилятор / Ошибки", "$fan1 | $errStr", if (errStr.startsWith("НЕТ")) "#3FB950" else "#F85149")
+                                ))
                             }
                         }
 
                         "AT" -> {
-                            var d: ByteArray? = null
-                            for (attempt in 1..3) {
-                                val raw = sendRead(buildAldlCmd(0xFA, 0x01, 0x00), 120)
-                                d = findStrictPacket(raw, 0xFA, 0x73, 25)
-                                if (d == null) d = findStrictPacket(raw, 0xFA, 0x72, 25)
-                                if (d != null) break
-                                silenceBusForSubModules()
+                            if (silenceCounter % 3 == 0) {
+                                silenceEngineForAT()
                             }
+                            silenceCounter++
+
+                            val raw = sendRead(buildAldlCmd(0xFA, 0x01, 0x00), 135)
+                            val d = findPacketFlexible(raw, 0xFA, 24)
                             if (d != null) {
                                 fun b(idx: Int) = d.get(idx).toInt() and 0xFF
                                 val hex = d.joinToString(" ") { "%02X".format(it) }
@@ -308,35 +414,43 @@ class MainActivity : AppCompatActivity() {
                                 val atfTempC = b(6) * 0.75 - 40.0
                                 val selByte = b(8)
                                 val gearStr = when (selByte) {
-                                    0x44 -> "P / N"
-                                    0x04 -> "R"
-                                    0x55 -> "D"
-                                    else -> "2 / 1 (0x%02X)".format(selByte)
+                                    0x44 -> "P / N (Паркинг)"
+                                    0x04 -> "R (Задний ход)"
+                                    0x55 -> "D (Драйв)"
+                                    0x33 -> "3 передача"
+                                    0x22 -> "2 передача"
+                                    0x11 -> "1 передача"
+                                    else -> "Режим 0x%02X".format(selByte)
                                 }
                                 val turbRpm = (b(15) shl 8) or b(16)
+                                val atfColor = if (atfTempC > 105.0) "#F85149" else if (atfTempC < 40.0) "#58A6FF" else "#3FB950"
 
-                                updateData(
-                                    "=== АКПП 4T40E (0xFA) ===\n" +
-                                    "Темп. масла ATF: %.1f °C\n".format(atfTempC) +
-                                    "Селектор:        $gearStr\n" +
-                                    "Обороты турбины: $turbRpm об/мин\n" +
-                                    "Питание АКПП:    %.1f В\n".format(voltAt) +
-                                    "Ошибки АКПП:     0x%02X (00 = чисто)".format(errByte)
-                                )
+                                renderCards(listOf(
+                                    Triple("Температура масла ATF", "%.1f °C".format(atfTempC), atfColor),
+                                    Triple("Положение селектора", gearStr, "#D2A8FF"),
+                                    Triple("Обороты турбины", "$turbRpm об/м", "#58A6FF"),
+                                    Triple("Питание блока АКПП", "%.1f В".format(voltAt), "#3FB950"),
+                                    Triple("Коды ошибок АКПП", if (errByte == 0) "ОШИБОК НЕТ" else "КОД 0x%02X".format(errByte), if (errByte == 0) "#3FB950" else "#F85149"),
+                                    Triple("Статус связи 4T40E", "АКТИВНА (0xFA)", "#3FB950")
+                                ))
                             }
                         }
 
                         "ABS" -> {
-                            val raw = sendRead(buildAldlCmd(0xF9, 0x01, 0x00), 115)
-                            val d = findStrictPacket(raw, 0xF9, 0x72, 28)
-                            if (d != null) {
+                            if (silenceCounter % 4 == 0) {
+                                silenceEngineForAT()
+                            }
+                            silenceCounter++
+
+                            val raw = sendRead(buildAldlCmd(0xF9, 0x01, 0x00), 120)
+                            val d = findPacketFlexible(raw, 0xF9, 28)
+                            if (d != null && (d.get(1).toInt() and 0xFF) == 0x72) {
                                 fun b(idx: Int) = d.get(idx).toInt() and 0xFF
                                 val hex = d.joinToString(" ") { "%02X".format(it) }
                                 writeHexToFile("0xF9_ABS", hex)
 
-                                val err1 = b(3)
-                                val err2 = b(4)
-                                val err3 = b(5)
+                                val err1 = b(3); val err2 = b(4); val err3 = b(5)
+                                val errStr = if ((err1 or err2 or err3) == 0) "ОШИБОК НЕТ" else "%02X %02X %02X".format(err1, err2, err3)
                                 val wFL = b(13)
                                 val wFR = b(14)
                                 val wRL = b(15)
@@ -344,34 +458,30 @@ class MainActivity : AppCompatActivity() {
                                 val vehSpd = b(17)
                                 val voltAbs = b(26) / 10.0
 
-                                updateData(
-                                    "=== БЛОК АБС (0xF9) ===\n" +
-                                    "Ошибки АБС:  %02X %02X %02X (00 = чисто)\n".format(err1, err2, err3) +
-                                    "ПЛ: $wFL км/ч  |  ПП: $wFR км/ч\n" +
-                                    "ЗЛ: $wRL км/ч  |  ЗП: $wRR км/ч\n" +
-                                    "Скорость АБС: $vehSpd км/ч\n" +
-                                    "Питание АБС: %.1f В".format(voltAbs)
-                                )
+                                renderCards(listOf(
+                                    Triple("Переднее ЛЕВОЕ (ПЛ)", "$wFL км/ч", "#58A6FF"),
+                                    Triple("Переднее ПРАВОЕ (ПП)", "$wFR км/ч", "#58A6FF"),
+                                    Triple("Заднее ЛЕВОЕ (ЗЛ)", "$wRL км/ч", "#79C0FF"),
+                                    Triple("Заднее ПРАВОЕ (ЗП)", "$wRR км/ч", "#79C0FF"),
+                                    Triple("Расчётная скорость", "$vehSpd км/ч", "#3FB950"),
+                                    Triple("Питание блока АБС", "%.1f В".format(voltAbs), "#C9D1D9"),
+                                    Triple("Статус ошибок АБС", errStr, if (errStr.startsWith("ОШИБОК")) "#3FB950" else "#F85149")
+                                ))
                             }
                         }
                     }
                     Thread.sleep(160)
                 } catch (e: Exception) {
                     log("Err: ${e.message}")
-                    Thread.sleep(400)
+                    Thread.sleep(350)
                 }
             }
         }
     }
 
-    private fun updateData(text: String) {
-        runOnUiThread { tvData.text = text }
-    }
-
     private fun log(msg: String) {
         runOnUiThread {
             tvLog.append("$msg\n")
-            svLog.post { svLog.fullScroll(ScrollView.FOCUS_DOWN) }
         }
     }
 
