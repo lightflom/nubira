@@ -81,7 +81,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { startPolling("AT") }
         })
         root.addView(Button(this).apply {
-            text = "4. АБС (0xF9) - Колёса на ходу"
+            text = "4. АБС (0xF9) - Скорость 4 колёс"
             setOnClickListener { startPolling("ABS") }
         })
         root.addView(Button(this).apply {
@@ -202,7 +202,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun sendRead(req: ByteArray, waitMs: Long = 110): ByteArray {
+    private fun sendRead(req: ByteArray, waitMs: Long = 115): ByteArray {
         val p = port ?: return ByteArray(0)
         return try {
             p.purgeHwBuffers(true, true)
@@ -216,10 +216,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun findPacket(raw: ByteArray, expectedId: Int, minLen: Int): ByteArray? {
-        if (raw.size < minLen) return null
-        for (i in 0..(raw.size - minLen)) {
-            if ((raw.get(i).toInt() and 0xFF) == expectedId && (raw.get(i + 2).toInt() and 0xFF) == 0x01) {
+    // Жёсткая проверка заголовка: ID блока + точный байт длины ответа (0x92 / 0x73 / 0x72) + Mode 0x01
+    private fun findStrictPacket(raw: ByteArray, expectedId: Int, expectedLenByte: Int, minSize: Int): ByteArray? {
+        if (raw.size < minSize) return null
+        for (i in 0..(raw.size - minSize)) {
+            val b0 = raw.get(i).toInt() and 0xFF
+            val b1 = raw.get(i + 1).toInt() and 0xFF
+            val b2 = raw.get(i + 2).toInt() and 0xFF
+            if (b0 == expectedId && b1 == expectedLenByte && b2 == 0x01) {
                 return raw.copyOfRange(i, raw.size)
             }
         }
@@ -253,7 +257,7 @@ class MainActivity : AppCompatActivity() {
                     when (currentMode) {
                         "ENGINE" -> {
                             val raw = sendRead(buildAldlCmd(0xF4, 0x01, 0x00), 115)
-                            val d = findPacket(raw, 0xF4, 45)
+                            val d = findStrictPacket(raw, 0xF4, 0x92, 50)
                             if (d != null) {
                                 fun b(idx: Int) = d.get(idx).toInt() and 0xFF
                                 val hex = d.joinToString(" ") { "%02X".format(it) }
@@ -282,8 +286,6 @@ class MainActivity : AppCompatActivity() {
                                     "Бортсеть:       %.1f В | Скорость: $speed км/ч\n".format(volt) +
                                     "Ошибки ЭБУ:     $errCount (${"%02X %02X %02X".format(b(5), b(6), b(7))})"
                                 )
-                            } else {
-                                updateData("Двигатель (0xF4): ожидание ответа...")
                             }
                         }
 
@@ -291,7 +293,8 @@ class MainActivity : AppCompatActivity() {
                             var d: ByteArray? = null
                             for (attempt in 1..3) {
                                 val raw = sendRead(buildAldlCmd(0xFA, 0x01, 0x00), 120)
-                                d = findPacket(raw, 0xFA, 20)
+                                d = findStrictPacket(raw, 0xFA, 0x73, 25)
+                                if (d == null) d = findStrictPacket(raw, 0xFA, 0x72, 25)
                                 if (d != null) break
                                 silenceBusForSubModules()
                             }
@@ -318,17 +321,14 @@ class MainActivity : AppCompatActivity() {
                                     "Селектор:        $gearStr\n" +
                                     "Обороты турбины: $turbRpm об/мин\n" +
                                     "Питание АКПП:    %.1f В\n".format(voltAt) +
-                                    "Ошибки АКПП:     0x%02X (00 = чисто)\n".format(errByte) +
-                                    "HEX: $hex"
+                                    "Ошибки АКПП:     0x%02X (00 = чисто)".format(errByte)
                                 )
-                            } else {
-                                updateData("АКПП (0xFA): повтор подключения...")
                             }
                         }
 
                         "ABS" -> {
                             val raw = sendRead(buildAldlCmd(0xF9, 0x01, 0x00), 115)
-                            val d = findPacket(raw, 0xF9, 25)
+                            val d = findStrictPacket(raw, 0xF9, 0x72, 28)
                             if (d != null) {
                                 fun b(idx: Int) = d.get(idx).toInt() and 0xFF
                                 val hex = d.joinToString(" ") { "%02X".format(it) }
@@ -337,21 +337,21 @@ class MainActivity : AppCompatActivity() {
                                 val err1 = b(3)
                                 val err2 = b(4)
                                 val err3 = b(5)
-                                // Проверяем обе возможные группы байтов скорости колёс в Kelsey-Hayes ABS
-                                val s1 = "${b(10)} | ${b(11)} | ${b(12)} | ${b(13)}"
-                                val s2 = "${b(14)} | ${b(15)} | ${b(16)} | ${b(17)}"
-                                val voltAbs = b(28) / 10.0
+                                val wFL = b(13)
+                                val wFR = b(14)
+                                val wRL = b(15)
+                                val wRR = b(16)
+                                val vehSpd = b(17)
+                                val voltAbs = b(26) / 10.0
 
                                 updateData(
                                     "=== БЛОК АБС (0xF9) ===\n" +
-                                    "Ошибки АБС: %02X %02X %02X (00 = чисто)\n".format(err1, err2, err3) +
-                                    "Колёса (группа 1): $s1\n" +
-                                    "Колёса (группа 2): $s2\n" +
-                                    "Питание АБС: %.1f В\n".format(voltAbs) +
-                                    "HEX: $hex"
+                                    "Ошибки АБС:  %02X %02X %02X (00 = чисто)\n".format(err1, err2, err3) +
+                                    "ПЛ: $wFL км/ч  |  ПП: $wFR км/ч\n" +
+                                    "ЗЛ: $wRL км/ч  |  ЗП: $wRR км/ч\n" +
+                                    "Скорость АБС: $vehSpd км/ч\n" +
+                                    "Питание АБС: %.1f В".format(voltAbs)
                                 )
-                            } else {
-                                updateData("АБС (0xF9): нет ответа...")
                             }
                         }
                     }
@@ -382,4 +382,3 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 }
-
