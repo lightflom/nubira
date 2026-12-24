@@ -322,6 +322,39 @@ class MainActivity : AppCompatActivity() {
         sendRead(buildAldlCmd(0xF4, 0x08), 50)
         Thread.sleep(25)
     }
+        private fun decodeDaewooErrors(b5: Int, b6: Int, b7: Int): String {
+        if ((b5 or b6 or b7) == 0) return "НЕТ ОШИБОК"
+        val list = mutableListOf<String>()
+        // Байт 5 (основные датчики)
+        if ((b5 and 0x01) != 0) list.add("13: Нет сигнала Лямбды")
+        if ((b5 and 0x02) != 0) list.add("14: Высокая темп. ОЖ")
+        if ((b5 and 0x04) != 0) list.add("15: Обрыв датчика ОЖ")
+        if ((b5 and 0x08) != 0) list.add("21: Высокий сигнал ДПДЗ")
+        if ((b5 and 0x10) != 0) list.add("22: Низкий сигнал ДПДЗ")
+        if ((b5 and 0x20) != 0) list.add("23: Обрыв датчика воздуха")
+        if ((b5 and 0x40) != 0) list.add("24: Нет сигнала скорости")
+        if ((b5 and 0x80) != 0) list.add("25: Высокая темп. воздуха")
+        // Байт 6 (ДАД, зажигание, смесь)
+        if ((b6 and 0x01) != 0) list.add("33: Высокое давление ДАД")
+        if ((b6 and 0x02) != 0) list.add("34: Низкое давление ДАД")
+        if ((b6 and 0x04) != 0) list.add("35: Ошибка РХХ (холостой ход)")
+        if ((b6 and 0x08) != 0) list.add("41: Ошибка катушки/ДПКВ")
+        if ((b6 and 0x10) != 0) list.add("42: Ошибка УОЗ (зажигание)")
+        if ((b6 and 0x20) != 0) list.add("43: Датчик детонации")
+        if ((b6 and 0x40) != 0) list.add("44: Бедная смесь (Лямбда)")
+        if ((b6 and 0x80) != 0) list.add("45: Богатая смесь (Лямбда)")
+        // Байт 7 (питание, форсунки, ЭБУ)
+        if ((b7 and 0x01) != 0) list.add("51: Ошибка ПЗУ (прошивки)")
+        if ((b7 and 0x02) != 0) list.add("53: Высокое напряжение АКБ")
+        if ((b7 and 0x04) != 0) list.add("54: Ошибка потенциометра CO")
+        if ((b7 and 0x08) != 0) list.add("55: Неисправность ЭБУ")
+        if ((b7 and 0x10) != 0) list.add("61: Клапан продувки адсорбера")
+        if ((b7 and 0x20) != 0) list.add("62: Клапан ЕГР")
+        if ((b7 and 0x40) != 0) list.add("63: Ошибка цепи форсунок")
+        if ((b7 and 0x80) != 0) list.add("64: Обрыв цепи зажигания")
+        return if (list.isEmpty()) "Код %02X %02X %02X".format(b5, b6, b7) else list.joinToString(", ")
+    }
+
     private fun startPolling(mode: String) {
         if (port == null) {
             connectUsb()
@@ -346,8 +379,8 @@ class MainActivity : AppCompatActivity() {
             while (running && port != null) {
                 try {
                     when (currentMode) {
-                        "ENGINE" -> {
-                            val raw = sendRead(buildAldlCmd(0xF4, 0x01, 0x00), 115)
+                                               "ENGINE" -> {
+                            val raw = sendRead(buildAldlCmd(0xF4, 0x01, 0x00), 120)
                             val d = findPacketFlexible(raw, 0xF4, 52)
                             if (d != null && (d.get(1).toInt() and 0xFF) == 0x92) {
                                 fun b(idx: Int) = d.get(idx).toInt() and 0xFF
@@ -355,16 +388,17 @@ class MainActivity : AppCompatActivity() {
                                 writeHexToFile("0xF4_ENG", hex)
 
                                 val err1 = b(5); val err2 = b(6); val err3 = b(7)
-                                val errStr = if ((err1 or err2 or err3) == 0) "НЕТ (00)" else "%02X %02X %02X".format(err1, err2, err3)
+                                val errStr = decodeDaewooErrors(b(5), b(6), b(7))
+                                // Точные формулы под твой ITMS-6F (Nubira 1997):
+                                val rpm = ((b(8) shl 8) or b(9)) / 4
                                 val cool = b(11) * 0.75 - 40.0
                                 val iat = b(12) * 0.75 - 40.0
                                 val mapKpa = b(13) * 0.369 + 10.0
-                                val rpm = b(14) * 25
-                                val volt = b(15) / 10.0
-                                val tpsV = b(16) * 5.0 / 255.0
-                                val tpsPct = (b(16) * 100) / 255
+                                val tpsV = b(15) * 5.0 / 255.0
+                                val tpsPct = (b(15) * 100) / 255
                                 val o2Mv = (b(17) * 4.42).toInt()
                                 val speed = b(18)
+                                val volt = b(20) / 10.0
                                 val iacNow = b(23)
                                 val rpmDes = (b(24) * 12.5).toInt()
                                 val injMs = ((b(29) shl 8) or b(30)) / 65.535
@@ -380,6 +414,7 @@ class MainActivity : AppCompatActivity() {
                                 renderCards(listOf(
                                     Triple("Температура ОЖ", "%.1f °C".format(cool), coolColor),
                                     Triple("Обороты (ХХ $rpmDes)", "$rpm об/м", "#58A6FF"),
+                                    Triple("Бортсеть АКБ", "%.1f В".format(volt), if (volt < 13.0) "#F85149" else "#3FB950"),
                                     Triple("Темп. воздуха (IAT)", "%.1f °C".format(iat), "#C9D1D9"),
                                     Triple("Давление ДАД (MAP)", "%.1f кПа".format(mapKpa), "#D2A8FF"),
                                     Triple("Дроссель (TPS)", "%.2f В ($tpsPct%%)".format(tpsV), "#79C0FF"),
@@ -389,7 +424,6 @@ class MainActivity : AppCompatActivity() {
                                     Triple("УОЗ (Зажигание)", "%.1f °".format(sparkAdv), "#D2A8FF"),
                                     Triple("Коррекция BLM / Int", "$blm / $intVal", "#79C0FF"),
                                     Triple("Петля обратной связи", clLoop, "#3FB950"),
-                                    Triple("Бортсеть АКБ", "%.1f В".format(volt), if (volt < 13.2) "#F85149" else "#3FB950"),
                                     Triple("Скорость авто", "$speed км/ч", "#58A6FF"),
                                     Triple("Вентилятор / Ошибки", "$fan1 | $errStr", if (errStr.startsWith("НЕТ")) "#3FB950" else "#F85149")
                                 ))
@@ -397,13 +431,15 @@ class MainActivity : AppCompatActivity() {
                         }
 
                         "AT" -> {
-                            if (silenceCounter % 3 == 0) {
-                                silenceEngineForAT()
-                            }
-                            silenceCounter++
+                            // Двойной сброс болтовни мотора на линии M перед опросом коробки
+                            sendRead(buildAldlCmd(0xF4, 0x08), 45)
+                            Thread.sleep(30)
+                            sendRead(buildAldlCmd(0xF4, 0x08), 45)
+                            Thread.sleep(30)
 
-                            val raw = sendRead(buildAldlCmd(0xFA, 0x01, 0x00), 135)
-                            val d = findPacketFlexible(raw, 0xFA, 24)
+                            val raw = sendRead(buildAldlCmd(0xFA, 0x01, 0x00), 180)
+                            val rawHex = raw.joinToString(" ") { "%02X".format(it) }
+                            val d = findPacketFlexible(raw, 0xFA, 20)
                             if (d != null) {
                                 fun b(idx: Int) = d.get(idx).toInt() and 0xFF
                                 val hex = d.joinToString(" ") { "%02X".format(it) }
@@ -432,6 +468,11 @@ class MainActivity : AppCompatActivity() {
                                     Triple("Питание блока АКПП", "%.1f В".format(voltAt), "#3FB950"),
                                     Triple("Коды ошибок АКПП", if (errByte == 0) "ОШИБОК НЕТ" else "КОД 0x%02X".format(errByte), if (errByte == 0) "#3FB950" else "#F85149"),
                                     Triple("Статус связи 4T40E", "АКТИВНА (0xFA)", "#3FB950")
+                                ))
+                            } else {
+                                renderCards(listOf(
+                                    Triple("Статус АКПП 4T40E", "Ожидание ответа...", "#FFA657"),
+                                    Triple("Сырой ответ шины", if (rawHex.isEmpty()) "Пусто" else rawHex.take(36), "#8B949E")
                                 ))
                             }
                         }
