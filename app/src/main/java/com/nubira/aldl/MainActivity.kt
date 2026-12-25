@@ -319,7 +319,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun silenceEngineForAT() {
-        sendRead(buildAldlCmd(0xF4, 0x08), 50)
+        // Глушим фоновый обмен двигателя (0xF4) и АБС (0xF9) в общей линии M
+        sendRead(buildAldlCmd(0xF4, 0x08), 45)
+        Thread.sleep(25)
+        sendRead(buildAldlCmd(0xF9, 0x08), 45)
         Thread.sleep(25)
     }
         private fun decodeDaewooErrors(b5: Int, b6: Int, b7: Int): String {
@@ -379,67 +382,55 @@ class MainActivity : AppCompatActivity() {
             while (running && port != null) {
                 try {
                     when (currentMode) {
-                                               "ENGINE" -> {
-                            val raw = sendRead(buildAldlCmd(0xF4, 0x01, 0x00), 120)
+                        "ENGINE" -> {
+                            val raw = sendRead(buildAldlCmd(0xF4, 0x01, 0x00), 115)
                             val d = findPacketFlexible(raw, 0xF4, 52)
                             if (d != null && (d.get(1).toInt() and 0xFF) == 0x92) {
                                 fun b(idx: Int) = d.get(idx).toInt() and 0xFF
                                 val hex = d.joinToString(" ") { "%02X".format(it) }
                                 writeHexToFile("0xF4_ENG", hex)
 
-                                val err1 = b(5); val err2 = b(6); val err3 = b(7)
-                                val errStr = decodeDaewooErrors(b(5), b(6), b(7))
-                                // Точные формулы под твой ITMS-6F (Nubira 1997):
-                                val rpm = ((b(8) shl 8) or b(9)) / 4
                                 val cool = b(11) * 0.75 - 40.0
                                 val iat = b(12) * 0.75 - 40.0
                                 val mapKpa = b(13) * 0.369 + 10.0
+                                val volt = b(14) / 17.0
                                 val tpsV = b(15) * 5.0 / 255.0
-                                val tpsPct = (b(15) * 100) / 255
+                                val tpsPct = ((b(15) - 25).coerceAtLeast(0) * 100) / 185
+                                val rpm = b(16) * 25
                                 val o2Mv = (b(17) * 4.42).toInt()
                                 val speed = b(18)
-                                val volt = b(20) / 10.0
-                                val iacNow = b(23)
-                                val rpmDes = (b(24) * 12.5).toInt()
-                                val injMs = ((b(29) shl 8) or b(30)) / 65.535
-                                val blm = b(31)
-                                val intVal = b(33)
-                                val sparkAdv = (b(36) * 0.3515) - 20.0
-                                val flags = b(45)
-                                val clLoop = if ((flags and 0x80) != 0) "ЗАМКНУТА" else "РАЗОМКНУТА"
-                                val fan1 = if ((b(47) and 0x01) != 0) "ВКЛ" else "ВЫКЛ"
+                                val iacNow = b(22)
+                                val rpmDes = (b(23) * 12.5).toInt()
+                                val injMs = ((b(39) shl 8) or b(40)) / 256.0
+                                val blm = b(44)
+                                val fan1 = if ((b(49) and 0x20) != 0) "ВКЛ" else "ВЫКЛ"
 
-                                val coolColor = if (cool > 98.0) "#F85149" else if (cool < 75.0) "#58A6FF" else "#3FB950"
+                                val coolColor = if (cool > 101.0) "#F85149" else if (cool < 80.0) "#58A6FF" else "#3FB950"
 
                                 renderCards(listOf(
                                     Triple("Температура ОЖ", "%.1f °C".format(cool), coolColor),
                                     Triple("Обороты (ХХ $rpmDes)", "$rpm об/м", "#58A6FF"),
-                                    Triple("Бортсеть АКБ", "%.1f В".format(volt), if (volt < 13.0) "#F85149" else "#3FB950"),
+                                    Triple("Бортсеть АКБ", "%.1f В".format(volt), if (volt < 12.8) "#F85149" else "#3FB950"),
+                                    Triple("Скорость авто", "$speed км/ч", "#58A6FF"),
                                     Triple("Темп. воздуха (IAT)", "%.1f °C".format(iat), "#C9D1D9"),
                                     Triple("Давление ДАД (MAP)", "%.1f кПа".format(mapKpa), "#D2A8FF"),
                                     Triple("Дроссель (TPS)", "%.2f В ($tpsPct%%)".format(tpsV), "#79C0FF"),
                                     Triple("Лямбда-зонд (O2)", "$o2Mv мВ", "#FFA657"),
                                     Triple("Время впрыска", "%.2f мс".format(injMs), "#7EE787"),
                                     Triple("Шаги РХХ (IAC)", "$iacNow шаг.", "#C9D1D9"),
-                                    Triple("УОЗ (Зажигание)", "%.1f °".format(sparkAdv), "#D2A8FF"),
-                                    Triple("Коррекция BLM / Int", "$blm / $intVal", "#79C0FF"),
-                                    Triple("Петля обратной связи", clLoop, "#3FB950"),
-                                    Triple("Скорость авто", "$speed км/ч", "#58A6FF"),
-                                    Triple("Вентилятор / Ошибки", "$fan1 | $errStr", if (errStr.startsWith("НЕТ")) "#3FB950" else "#F85149")
+                                    Triple("Коррекция BLM", "$blm (128=идеал)", "#79C0FF"),
+                                    Triple("Вентилятор ОЖ", fan1, if (fan1 == "ВКЛ") "#FFA657" else "#8B949E")
                                 ))
                             }
                         }
 
-                        "AT" -> {
-                            // Двойной сброс болтовни мотора на линии M перед опросом коробки
-                            sendRead(buildAldlCmd(0xF4, 0x08), 45)
-                            Thread.sleep(30)
-                            sendRead(buildAldlCmd(0xF4, 0x08), 45)
-                            Thread.sleep(30)
+                                           "AT" -> {
+                            // Обновляем запрет трафика в линии перед каждым опросом коробки
+                            silenceEngineForAT()
 
-                            val raw = sendRead(buildAldlCmd(0xFA, 0x01, 0x00), 180)
+                            val raw = sendRead(buildAldlCmd(0xFA, 0x01, 0x00), 160)
                             val rawHex = raw.joinToString(" ") { "%02X".format(it) }
-                            val d = findPacketFlexible(raw, 0xFA, 20)
+                            val d = findPacketFlexible(raw, 0xFA, 24)
                             if (d != null) {
                                 fun b(idx: Int) = d.get(idx).toInt() and 0xFF
                                 val hex = d.joinToString(" ") { "%02X".format(it) }
@@ -471,11 +462,12 @@ class MainActivity : AppCompatActivity() {
                                 ))
                             } else {
                                 renderCards(listOf(
-                                    Triple("Статус АКПП 4T40E", "Ожидание ответа...", "#FFA657"),
-                                    Triple("Сырой ответ шины", if (rawHex.isEmpty()) "Пусто" else rawHex.take(36), "#8B949E")
+                                    Triple("Статус АКПП 4T40E", "Нет ответа (0xFA)", "#FFA657"),
+                                    Triple("Сырой ответ шины", if (rawHex.isEmpty()) "Тишина" else rawHex.take(36), "#8B949E")
                                 ))
                             }
                         }
+
 
                         "ABS" -> {
                             if (silenceCounter % 4 == 0) {
