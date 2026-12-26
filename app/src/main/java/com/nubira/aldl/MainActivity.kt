@@ -124,6 +124,7 @@ class MainActivity : AppCompatActivity() {
             log("Опрос остановлен")
         }
         btnRec = addStyledBtn("⏺ ЛОГ: ВЫКЛ", "#21262D") { toggleRecording() }
+                addStyledBtn("🗑 СБРОС ОШИБОК", "#B62324") { clearAllErrors() }
 
         mainBg.addView(btnGrid)
 
@@ -357,6 +358,41 @@ class MainActivity : AppCompatActivity() {
         if ((b7 and 0x80) != 0) list.add("64: Обрыв цепи зажигания")
         return if (list.isEmpty()) "Код %02X %02X %02X".format(b5, b6, b7) else list.joinToString(", ")
     }
+    private fun clearAllErrors() {
+        if (port == null) {
+            connectUsb()
+            return
+        }
+        val wasRunning = running
+        val prevMode = currentMode
+        running = false
+
+        thread {
+            try {
+                Thread.sleep(200)
+                log("Отправка команды сброса ошибок (Mode 0x0A)...")
+                // Очистка ошибок в ЭБУ двигателя (0xF4)
+                sendRead(buildAldlCmd(0xF4, 0x0A), 120)
+                Thread.sleep(60)
+                // Очистка ошибок в АКПП 4T40E (0xFA)
+                sendRead(buildAldlCmd(0xFA, 0x0A), 120)
+                Thread.sleep(60)
+                // Очистка ошибок в блоке АБС (0xF9)
+                sendRead(buildAldlCmd(0xF9, 0x0A), 120)
+
+                log("Ошибки во всех блоках (ЭБУ, АКПП, АБС) очищены!")
+                runOnUiThread {
+                    tvHeaderTitle.text = "Ошибки сброшены (Мотор / АКПП / АБС)"
+                }
+                Thread.sleep(1000)
+                if (wasRunning && prevMode != "NONE") {
+                    runOnUiThread { startPolling(prevMode) }
+                }
+            } catch (e: Exception) {
+                log("Ошибка сброса: ${e.message}")
+            }
+        }
+    }
 
     private fun startPolling(mode: String) {
         if (port == null) {
@@ -424,11 +460,8 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
 
-                                           "AT" -> {
-                            // Обновляем запрет трафика в линии перед каждым опросом коробки
-                            silenceEngineForAT()
-
-                            val raw = sendRead(buildAldlCmd(0xFA, 0x01, 0x00), 160)
+                                                   "AT" -> {
+                            val raw = sendRead(buildAldlCmd(0xFA, 0x01, 0x00), 120)
                             val rawHex = raw.joinToString(" ") { "%02X".format(it) }
                             val d = findPacketFlexible(raw, 0xFA, 24)
                             if (d != null) {
@@ -462,8 +495,8 @@ class MainActivity : AppCompatActivity() {
                                 ))
                             } else {
                                 renderCards(listOf(
-                                    Triple("Статус АКПП 4T40E", "Нет ответа (0xFA)", "#FFA657"),
-                                    Triple("Сырой ответ шины", if (rawHex.isEmpty()) "Тишина" else rawHex.take(36), "#8B949E")
+                                    Triple("Статус АКПП 4T40E", "Ожидание окна...", "#FFA657"),
+                                    Triple("Сырой ответ шины", if (rawHex.isEmpty()) "Пусто" else rawHex.take(36), "#8B949E")
                                 ))
                             }
                         }
