@@ -484,11 +484,11 @@ class MainActivity : AppCompatActivity() {
 
                                 val err1 = b(3); val err2 = b(4); val err3 = b(5)
                                 val errStr = if ((err1 or err2 or err3) == 0) "ОШИБОК НЕТ" else "%02X %02X %02X".format(err1, err2, err3)
-                                val wFL = b(13)
-                                val wFR = b(14)
-                                val wRL = b(15)
-                                val wRR = b(16)
-                                val vehSpd = b(17)
+                                val wFL = b(14)
+                                val wFR = b(15)
+                                val wRL = b(16)
+                                val wRR = b(17)
+                                val vehSpd = b(18)
                                 val voltAbs = b(26) / 10.0
 
                                 renderCards(listOf(
